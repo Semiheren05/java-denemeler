@@ -5,7 +5,7 @@
 ![JUnit](https://img.shields.io/badge/JUnit-5-green)
 [![Lisans: MIT](https://img.shields.io/badge/Lisans-MIT-blue.svg)](LICENSE)
 
-Her gün bir Java alıştırması. Her günün kodu kendi paketinde, birim testleriyle birlikte duruyor. GitHub Actions her push'ta tüm testleri çalıştırıyor.
+Konu konu Java alıştırmaları. Her alıştırma kendi paketinde, birim testleri ve "neler öğrendim" notlarıyla duruyor. "Gün" numarası takvim günü değil, alıştırmanın sırası. GitHub Actions her push'ta tüm testleri çalıştırıyor.
 
 **Teknolojiler:** Java 21 · Maven · JUnit 5 · GitHub Actions
 

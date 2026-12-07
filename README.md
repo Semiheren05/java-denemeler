@@ -54,6 +54,7 @@ Konu konu Java alıştırmaları. Her alıştırma kendi paketinde, birim testle
 | 39 | Para ve kuruş dağıtımı | değer nesnesi olarak para, `Currency` ve kuruş hanesi, `BigDecimal` `equals` tuzağı, eşit ve oranlı paylaştırma (en büyük kalan), `HALF_EVEN` ile `HALF_UP` farkı, KDV ayırma, Türkçe para biçimi | 10 | [`gun39`](src/main/java/com/semih/gunluk/gun39) |
 | 40 | İş günleri ve saat dilimleri | iş günü ekleme ve sayma, `TemporalAdjuster` (sonraki iş günü, ayın son iş günü), sipariş kesim saati, `ZonedDateTime` ve `Instant`, yaz saati boşluğu ve çakışması, `Period` ile `Duration` farkı | 10 | [`gun40`](src/main/java/com/semih/gunluk/gun40) |
 | 41 | Unicode ve slug | başlıktan slug (Türkçe harfler, `Normalizer` ile aksan atma), kelime sınırında kesme, `length` / kod noktası / grafem / UTF-8 bayt farkı, emojiyi bölmeden kısaltma, NFC ve NFD, Türkçe büyük-küçük harf tuzakları, Unicode rakamları | 10 | [`gun41`](src/main/java/com/semih/gunluk/gun41) |
+| 42 | Kampanya ve indirim motoru | `sealed interface` ile kapalı kampanya türleri, `switch` ile tam kapsama, ürün indirimleri önce sepet indirimi sonra, birleştirilemeyen kampanyada müşteri lehine seçim, indirimin tutarı aşmaması, kuruşa yuvarlama | 10 | [`gun42`](src/main/java/com/semih/gunluk/gun42) |
 
 ---
 
@@ -1554,6 +1555,38 @@ MetinOlcer.utf8Bayt("🌍");             // 4
 
 ---
 
+## Gün 42: IndirimMotoru (Kampanya ve indirim motoru)
+
+E-ticaret sitelerindeki "Kitapta %10", "3 al 2 öde", "500 TL üzeri 50 TL indirim" kampanyalarını bir sepete uygulayan motor. Zor kısım kampanyaların kendisi değil, birlikte nasıl çalıştıkları: hangisi önce, sınır hangi tutara bakıyor, "diğer kampanyalarla birleştirilemez" ne demek.
+
+```java
+IndirimMotoru motor = new IndirimMotoru(List.of(
+        new Kampanya.SepetTutarIndirimi("500 TL üzeri", new BigDecimal("500"), new BigDecimal("50"), true),
+        new Kampanya.XAlYOde("Kupa fırsatı", "E1", 3, 2, true),
+        new Kampanya.YuzdeIndirim("Kitap haftası", "Kitap", 10, true)));
+
+IndirimSonucu sonuc = motor.uygula(sepet);   // 3 kitap (600 TL) + 3 kupa (300 TL)
+sonuc.indirimler();   // [Kupa fırsatı 100, Kitap haftası 60, 500 TL üzeri 50]
+sonuc.odenecek();     // 690.00
+```
+
+**Neler öğrendim:**
+- **`sealed interface` + `record`:** Kampanya türleri kapalı bir küme. Müşteriye gösterilen açıklama metni bir `switch` ifadesiyle yazıldı ve `default` dalı yok. Yeni bir kampanya türü eklenirse derleyici `switch`'in eksik kaldığını söylüyor; unutulan bir tür çalışma zamanında sessizce boş metin göstermiyor.
+- **Sıra bir iş kuralı:** Önce ürün kampanyaları, sonra sepet kampanyaları uygulanıyor; listede hangi sırada verildikleri önemli değil. "500 TL üzeri" sınırı, ürün indirimleri düşüldükten sonra kalan tutara bakıyor: 520 TL'lik sepette %10 kitap indirimi tutarı 468 TL'ye düşürünce 50 TL'lik indirim uygulanmıyor. İki yorumun ikisi de mümkün; birini seçip testle sabitlemek gerekiyor.
+- **Birleştirilemeyen kampanya:** Motor iki seçeneği hesaplıyor: birleşebilen kampanyaların hepsi birlikte, ya da birleştirilemeyen kampanya tek başına. Müşteri hangisinde daha az ödüyorsa o uygulanıyor. Testte iki yönü de var: %40'lık fuar indirimi birleşenleri yeniyor, %15'lik indirim yenemiyor.
+- **Tutar eksiye düşmez:** Her indirim kalan tutarla sınırlanıyor (`min(kalan)`). 100 TL'lik sepete 150 TL'lik "hoş geldin" indirimi 100 TL olarak yazılıyor, ödenecek tutar 0.
+- **Kuruş:** Yüzde indirimi `HALF_UP` ile kuruşa yuvarlanıyor (19,99 TL'nin %15'i 2,9985 → 3,00). `BigDecimal` karşılaştırmasında testler `compareTo` kullanıyor; `50` ile `50.00` `equals`'a göre farklı (Gün 39).
+
+| Dosya | Görevi |
+|---|---|
+| `Kampanya` | `sealed` kampanya türleri (`YuzdeIndirim`, `XAlYOde`, `SepetTutarIndirimi`) ve açıklama metni |
+| `IndirimMotoru` | Sıralama, kalan tutar, birleştirilemeyen kampanya seçimi |
+| `Kapsam` | Ürün ve sepet kampanyalarının sırası (`enum`) |
+| `Sepet`, `SepetSatiri`, `Urun` | Sepet verisi (`record`) |
+| `Indirim`, `IndirimSonucu` | Uygulanan indirimler ve ödenecek tutar (`record`) |
+
+---
+
 ## Proje yapısı
 
 ```
@@ -1599,7 +1632,8 @@ src/
 │   ├── gun38/   SeyahatPlanlayici, UcusServisi, OtelServisi, KurServisi, Ucus, Otel, Paket, SeyahatBulunamadi
 │   ├── gun39/   Para, FarkliParaBirimi
 │   ├── gun40/   IsGunuTakvimi, ToplantiPlanlayici
-│   └── gun41/   SlugUretici, MetinOlcer
+│   ├── gun41/   SlugUretici, MetinOlcer
+│   └── gun42/   Kampanya, IndirimMotoru, Kapsam, Sepet, SepetSatiri, Urun, Indirim, IndirimSonucu
 └── test/java/com/semih/gunluk/
     ├── gun01/   BankaHesabiTest
     ├── gun02/   KelimeSayaciTest
@@ -1641,7 +1675,8 @@ src/
     ├── gun38/   SeyahatPlanlayiciTest
     ├── gun39/   ParaTest
     ├── gun40/   TarihVeSaatDilimiTest
-    └── gun41/   UnicodeTest
+    ├── gun41/   UnicodeTest
+    └── gun42/   IndirimMotoruTest
 ```
 
 Her yeni gün `gunNN` adında yeni bir paket olarak ekleniyor.

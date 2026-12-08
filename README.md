@@ -55,6 +55,7 @@ Konu konu Java alıştırmaları. Her alıştırma kendi paketinde, birim testle
 | 40 | İş günleri ve saat dilimleri | iş günü ekleme ve sayma, `TemporalAdjuster` (sonraki iş günü, ayın son iş günü), sipariş kesim saati, `ZonedDateTime` ve `Instant`, yaz saati boşluğu ve çakışması, `Period` ile `Duration` farkı | 10 | [`gun40`](src/main/java/com/semih/gunluk/gun40) |
 | 41 | Unicode ve slug | başlıktan slug (Türkçe harfler, `Normalizer` ile aksan atma), kelime sınırında kesme, `length` / kod noktası / grafem / UTF-8 bayt farkı, emojiyi bölmeden kısaltma, NFC ve NFD, Türkçe büyük-küçük harf tuzakları, Unicode rakamları | 10 | [`gun41`](src/main/java/com/semih/gunluk/gun41) |
 | 42 | Kampanya ve indirim motoru | `sealed interface` ile kapalı kampanya türleri, `switch` ile tam kapsama, ürün indirimleri önce sepet indirimi sonra, birleştirilemeyen kampanyada müşteri lehine seçim, indirimin tutarı aşmaması, kuruşa yuvarlama | 10 | [`gun42`](src/main/java/com/semih/gunluk/gun42) |
+| 43 | Kargo takip: olaylardan durum (event sourcing) | durumu saklamak yerine olaylardan türetmek, geçmişteki herhangi bir anın hâli, sadece sona eklenen olay deposu, iyimser kilit ve tekrar deneme, okuma modelleri (CQRS), kaldığı yerden devam eden ve hatayı yalıtan projeksiyon | 20 | [`gun43`](src/main/java/com/semih/gunluk/gun43) |
 
 ---
 
@@ -1587,6 +1588,53 @@ sonuc.odenecek();     // 690.00
 
 ---
 
+## Gün 43: Gonderi ve OlayDeposu (Kargo takip: olaylardan durum)
+
+Gün 26'da sipariş durumu bir alanda tutuluyordu ve her geçişte üzerine yazılıyordu. Bu alıştırmada gönderinin durumu hiçbir yerde saklanmıyor; başına gelen olaylar ("kargoya verildi", "dağıtıma çıktı", "teslim edildi"...) sırayla kaydediliyor ve durum bu olaylardan hesaplanıyor (event sourcing).
+
+```text
+kargoya verildi → transfer merkezinde → dağıtıma çıktı → teslim edilemedi → dağıtıma çıktı → teslim edildi
+       │                                                                                          │
+       └────────────── Gonderi.olaylardan(olaylar): baştan sona katla ───────────────────────────┘
+                       Gonderi.anindaki(olaylar, 14:00): o saate kadarki olaylarla katla
+```
+
+```java
+OlayDeposu depo = new OlayDeposu();
+GonderiServisi servis = new GonderiServisi(depo);
+servis.kaydet(new KargoOlayi.KargoyaVerildi("TR1", t, "Ayşe Yılmaz", "Kadıköy Şube"));
+servis.kaydet(new KargoOlayi.DagitimaCikti("TR1", t, "Mehmet"));
+
+DagitimdakilerListesi dagitimdakiler = new DagitimdakilerListesi();
+new Projeksiyoncu(depo).ekle(dagitimdakiler).guncelle();
+dagitimdakiler.kuryeninGonderileri("Mehmet");   // [TR1]
+```
+
+Üç adımda yazdım:
+
+1. **Olaylar ve olaylardan durum:** `KargoOlayi` beş olay türünden oluşan bir `sealed interface`. `Gonderi.olaylardan` olayları sırayla uyguluyor; kurala uymayan olay (teslimden sonra yeni olay, dağıtıma çıkmadan teslim, 3 başarısız denemeden sonra 4. dağıtım) reddediliyor.
+2. **Olay deposu:** olaylar sadece sona ekleniyor; güncelleme ve silme yok. Her olay, gönderi içinde bir sürüm ve bütün depoda bir sıra numarası alıyor.
+3. **Okuma modelleri:** "şu an hangi gönderi hangi kuryede" ve "müşteriye hangi SMS gidecek" sorularını cevaplayan, olaylardan beslenen küçük görünümler.
+
+**Neler öğrendim:**
+- **Durum bir sonuç, olaylar kaynak:** Aynı olaylar her zaman aynı durumu veriyor. Olayların ilk kısmını katlayınca gönderinin geçmişteki herhangi bir andaki hâli çıkıyor (`anindaki`). Durumu tek bir sütunda tutan bir sistem "saat 14:00'te bu gönderi neredeydi?" sorusunu cevaplayamaz.
+- **Kural kontrolü yazmadan önce:** Depo yeni olayları, mevcut olaylarla birlikte katlayarak doğruluyor ve ancak ondan sonra yazıyor. Üç olaydan biri kurala uymuyorsa hiçbiri yazılmıyor.
+- **İyimser kilit:** Kayıt sırasında okunan sürüm söyleniyor (`ekle(takipNo, beklenenSurum, olaylar)`). Arada başkası yazmışsa `SurumCakismasi` geliyor ve servis baştan okuyup tekrar deniyor. Tekrar denemede kurallar gönderinin yeni hâline göre kontrol edildiği için geç kalan kuryenin "teslim edilemedi" kaydı, gönderi çoktan teslim edildiyse reddediliyor. 8 thread'in aynı gönderiye 200 olay yazdığı testte sürümler boşluksuz 1'den 201'e gidiyor. Veritabanında bunu `(takip_no, surum)` üzerindeki bir `UNIQUE` kısıtı sağlar.
+- **Okuma ve yazma ayrı (CQRS):** Her soru için bütün olayları katlamak yavaş olurdu; okuma modelleri olaylar geldikçe güncellenen küçük tablolar tutuyor. Bedeli, depodan biraz geride kalabilmeleri (nihai tutarlılık).
+- **Projeksiyonun üç garantisi:** `Projeksiyoncu` her modelin en son işlediği sıra numarasını tutuyor. İki kez çağrılınca olay iki kez işlenmiyor, sonradan eklenen model bütün geçmişi işleyerek yetişiyor, hata veren model o olayda durup bir sonraki çağrıda aynı olaydan devam ediyor ve diğer modeller etkilenmiyor.
+
+| Dosya | Görevi |
+|---|---|
+| `KargoOlayi` | Beş olay türü (`sealed interface` + `record`) |
+| `Gonderi` | Olaylardan türetilen hâl, kurallar, geçmişteki an |
+| `GonderiDurumu`, `GecersizOlay` | Durumlar ve kurala aykırı olay hatası |
+| `OlayDeposu`, `KayitliOlay` | Sadece sona eklenen depo, sürüm ve sıra numarası |
+| `SurumCakismasi`, `GonderiServisi` | İyimser kilit hatası, oku-ekle-tekrar dene |
+| `OkumaModeli`, `Projeksiyoncu` | Okuma modeli arayüzü, modelleri depodan besleme |
+| `DagitimdakilerListesi`, `BildirimDinleyici` | Dağıtımdaki gönderiler, müşteri SMS metinleri |
+
+---
+
 ## Proje yapısı
 
 ```
@@ -1633,7 +1681,8 @@ src/
 │   ├── gun39/   Para, FarkliParaBirimi
 │   ├── gun40/   IsGunuTakvimi, ToplantiPlanlayici
 │   ├── gun41/   SlugUretici, MetinOlcer
-│   └── gun42/   Kampanya, IndirimMotoru, Kapsam, Sepet, SepetSatiri, Urun, Indirim, IndirimSonucu
+│   ├── gun42/   Kampanya, IndirimMotoru, Kapsam, Sepet, SepetSatiri, Urun, Indirim, IndirimSonucu
+│   └── gun43/   KargoOlayi, Gonderi, GonderiDurumu, GecersizOlay, OlayDeposu, KayitliOlay, SurumCakismasi, GonderiServisi, OkumaModeli, Projeksiyoncu, DagitimdakilerListesi, BildirimDinleyici
 └── test/java/com/semih/gunluk/
     ├── gun01/   BankaHesabiTest
     ├── gun02/   KelimeSayaciTest
@@ -1676,7 +1725,8 @@ src/
     ├── gun39/   ParaTest
     ├── gun40/   TarihVeSaatDilimiTest
     ├── gun41/   UnicodeTest
-    └── gun42/   IndirimMotoruTest
+    ├── gun42/   IndirimMotoruTest
+    └── gun43/   GonderiTest, OlayDeposuTest, OkumaModeliTest
 ```
 
 Her yeni gün `gunNN` adında yeni bir paket olarak ekleniyor.
